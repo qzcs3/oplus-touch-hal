@@ -1,122 +1,263 @@
 #include "TouchNodeBackend.h"
 
-#include <android/log.h>
-
-#include "debug_log.h"
-
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
+#include <utility>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define TOUCH_TAG "OplusTouchService"
+#define LOG_E(...) __android_log_print(ANDROID_LOG_ERROR, TOUCH_TAG, __VA_ARGS__)
+#define LOG_W(...) __android_log_print(ANDROID_LOG_WARN, TOUCH_TAG, __VA_ARGS__)
+#else
+#define LOG_E(...)                                    \
+    do {                                              \
+        std::fprintf(stderr, "E/OplusTouchService: "); \
+        std::fprintf(stderr, __VA_ARGS__);            \
+        std::fputc('\n', stderr);                     \
+    } while (0)
+#define LOG_W(...)                                    \
+    do {                                              \
+        std::fprintf(stderr, "W/OplusTouchService: "); \
+        std::fprintf(stderr, __VA_ARGS__);            \
+        std::fputc('\n', stderr);                     \
+    } while (0)
+#endif
 
 namespace oplus_touch {
 namespace {
 
-constexpr const char* kTag = "OplusTouchService";
+constexpr int kCommandTimeoutMs = 2000;
+constexpr int kPollIntervalMs = 10;
 
-#define LOGI_D(...) \
-    do { if (debug_enabled()) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__); } while (0)
-
-bool fileExists(const char* path) {
-    return access(path, F_OK) == 0;
-}
-
-bool dirExists(const char* path) {
-    struct stat st {};
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-const char* touchpanelNodeName(int32_t nodeFlag) {
-    switch (nodeFlag) {
-        case 1:    // DOUBLE_TAP_ENABLE_NODE
-            return "double_tap_enable";
-        case 2:    // COORDINATE_NODE
-            return "coordinate";
-        case 21:   // DOUBLE_TAP_INDEP_NODE - the sysfs kernel exposes the
-                   // double-tap config on the same node as node 1.
-            return "double_tap_enable";
-        case 0x27: // gesture-support gate
-            return "gesture_support";
-        default:
-            return nullptr;
+std::string trim(std::string value) {
+    while (!value.empty() &&
+           (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' ||
+            value.back() == '\t')) {
+        value.pop_back();
     }
+    size_t first = 0;
+    while (first < value.size() && (value[first] == ' ' || value[first] == '\t')) {
+        ++first;
+    }
+    if (first > 0) value.erase(0, first);
+    return value;
+}
+
+bool parseSwitch(const std::string& info, bool* enabled) {
+    const std::string value = trim(info);
+    if (value == "0") {
+        *enabled = false;
+        return true;
+    }
+    if (value == "1") {
+        *enabled = true;
+        return true;
+    }
+    return false;
+}
+
+bool writeAll(int fd, const std::string& data) {
+    const char* cursor = data.data();
+    size_t remaining = data.size();
+    while (remaining > 0) {
+        const ssize_t written = ::write(fd, cursor, remaining);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (written == 0) return false;
+        cursor += written;
+        remaining -= static_cast<size_t>(written);
+    }
+    return true;
 }
 
 }  // namespace
 
-bool TouchNodeBackend::hbpPresent() {
-    return fileExists(kHbpCore) || fileExists(kHbp0) || fileExists(kHbp1);
+TouchNodeBackend::TouchNodeBackend()
+    : TouchNodeBackend("/sys/class/sec/tsp/cmd",
+                       "/sys/class/sec/tsp/cmd_status",
+                       "/sys/class/sec/tsp/cmd_result") {}
+
+TouchNodeBackend::TouchNodeBackend(std::string cmdPath, std::string statusPath,
+                                   std::string resultPath)
+    : mCmdPath(std::move(cmdPath)),
+      mStatusPath(std::move(statusPath)),
+      mResultPath(std::move(resultPath)) {}
+
+TouchNodeBackend::~TouchNodeBackend() = default;
+
+bool TouchNodeBackend::isFodNode(int32_t nodeFlag) {
+    switch (nodeFlag) {
+        case kNodeFpEnable:
+        case kNodeFingerprintPrevent:
+        case kNodeFingerprintActive:
+        case kNodeFpEnroll:
+        case kNodeFpUnlockStatus:
+        case kNodeFpGripEnable:
+            return true;
+        default:
+            return false;
+    }
 }
 
-bool TouchNodeBackend::touchpanelPresent() {
-    return dirExists(kTouchpanelDir);
+bool TouchNodeBackend::commandNodePresent() const {
+    return ::access(mCmdPath.c_str(), F_OK) == 0;
 }
 
-bool TouchNodeBackend::gesturePresent() {
-    return fileExists(kGestureFunction) || fileExists(kGestureState);
-}
-
-bool TouchNodeBackend::touchpanelNodePath(int32_t nodeFlag, std::string* path) {
-    if (path == nullptr || !touchpanelPresent()) return false;
-    const char* name = touchpanelNodeName(nodeFlag);
-    if (name == nullptr) return false;
-    std::string candidate = std::string(kTouchpanelDir) + "/" + name;
-    if (!fileExists(candidate.c_str())) return false;
-    *path = candidate;
-    return true;
-}
-
-bool TouchNodeBackend::readTouchpanelNode(int32_t nodeFlag, std::string* out) {
-    std::string path;
-    if (out == nullptr || !touchpanelNodePath(nodeFlag, &path)) return false;
-
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char buf[256] = {};
-    const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0) return false;
-
-    std::string value(buf, static_cast<size_t>(n));
-    while (!value.empty() && (value.back() == '\n' || value.back() == '\r')) value.pop_back();
-    *out = value;
-    LOGI_D("read %s -> '%s'", path.c_str(), value.c_str());
-    return true;
-}
-
-int32_t TouchNodeBackend::writeTouchpanelNode(int32_t nodeFlag, const std::string& info) {
-    std::string path;
-    if (!touchpanelNodePath(nodeFlag, &path)) return -1;
-
-    const int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+bool TouchNodeBackend::writeCommand(const std::string& command) {
+    const int fd = ::open(mCmdPath.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "open %s failed: errno %d",
-                            path.c_str(), errno);
+        LOG_E("open %s failed: %s", mCmdPath.c_str(), std::strerror(errno));
+        return false;
+    }
+    const bool ok = writeAll(fd, command);
+    const int savedErrno = errno;
+    ::close(fd);
+    if (!ok) {
+        LOG_E("write '%s' to %s failed: %s", command.c_str(), mCmdPath.c_str(),
+              std::strerror(savedErrno));
+    }
+    return ok;
+}
+
+std::string TouchNodeBackend::readSysfs(const std::string& path) const {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    char buffer[256];
+    std::string value;
+    for (;;) {
+        const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            value.clear();
+            break;
+        }
+        if (n == 0) break;
+        value.append(buffer, static_cast<size_t>(n));
+        if (value.size() >= 4096) break;
+    }
+    ::close(fd);
+    return trim(std::move(value));
+}
+
+void TouchNodeBackend::sleepMs(int milliseconds) const {
+    ::usleep(static_cast<useconds_t>(milliseconds) * 1000u);
+}
+
+int32_t TouchNodeBackend::executeLocked(const std::string& command, std::string* result) {
+    if (!writeCommand(command)) return -1;
+
+    std::string status;
+    int waited = 0;
+    for (;;) {
+        status = readSysfs(mStatusPath);
+        if (!status.empty() && status != "WAITING" && status != "RUNNING") break;
+        if (waited >= kCommandTimeoutMs) break;
+        sleepMs(kPollIntervalMs);
+        waited += kPollIntervalMs;
+    }
+
+    if (status.empty() || status == "WAITING" || status == "RUNNING") {
+        LOG_E("command '%s' timed out (status '%s')", command.c_str(), status.c_str());
         return -1;
     }
-    const ssize_t n = write(fd, info.data(), info.size());
-    close(fd);
-    if (n != static_cast<ssize_t>(info.size())) return -1;
-    LOGI_D("write %s <- '%s'", path.c_str(), info.c_str());
-    return 0;
+
+    // Reading cmd_result also resets the driver's state machine back to
+    // WAITING, so it must always be the last access for this command.
+    const std::string value = readSysfs(mResultPath);
+    if (result != nullptr) *result = value;
+
+    if (status == "OK") return 0;
+
+    LOG_E("command '%s' failed: status '%s' result '%s'", command.c_str(), status.c_str(),
+          value.c_str());
+    return -1;
 }
 
-Backend TouchNodeBackend::preferredBackend(int32_t nodeFlag) {
-    std::string path;
-    if (touchpanelNodePath(nodeFlag, &path)) return Backend::Touchpanel;
-    if (hbpPresent()) return Backend::Hbp;
-    return Backend::Gesture;
-}
-
-const char* TouchNodeBackend::backendName(Backend backend) {
-    switch (backend) {
-        case Backend::Touchpanel: return "touchpanel";
-        case Backend::Hbp: return "hbp";
-        case Backend::Gesture: return "gesture";
+bool TouchNodeBackend::applyFodRect() {
+    const std::lock_guard<std::mutex> lock(mMutex);
+    std::string result;
+    if (executeLocked(kFodRectCommand, &result) != 0) {
+        LOG_E("mandatory FOD rectangle was rejected; touch may misbehave");
+        return false;
     }
-    return "unknown";
+    return true;
+}
+
+bool TouchNodeBackend::setDoubleTapEnabled(bool enabled) {
+    const std::lock_guard<std::mutex> lock(mMutex);
+    const std::string command = std::string("aot_enable,") + (enabled ? "1" : "0");
+    return executeLocked(command, nullptr) == 0;
+}
+
+bool TouchNodeBackend::setFodEnabled(bool enabled) {
+    const std::lock_guard<std::mutex> lock(mMutex);
+
+    // The rectangle is a precondition for every FOD request, including a
+    // disable: the panel must keep the exact geometry it was calibrated with.
+    if (executeLocked(kFodRectCommand, nullptr) != 0) {
+        LOG_E("refusing fod_enable without a pinned FOD rectangle");
+        return false;
+    }
+    const std::string command = std::string("fod_enable,") + (enabled ? "1" : "0");
+    return executeLocked(command, nullptr) == 0;
+}
+
+int32_t TouchNodeBackend::isSupported(int32_t deviceId, int32_t nodeFlag) const {
+    // Only the primary panel exists on the A52s.  Reporting the donor's extra
+    // display as supported would make the framework write every node twice.
+    if (deviceId != 0) return -1;
+    if (nodeFlag != kNodeDoubleTapEnable && nodeFlag != kNodeFpEnable) return -1;
+    return commandNodePresent() ? 1 : -1;
+}
+
+std::string TouchNodeBackend::readNode(int32_t deviceId, int32_t nodeFlag) const {
+    (void)deviceId;
+    (void)nodeFlag;
+    // No Samsung command exposes a readable equivalent of the ColorOS nodes.
+    // Returning fabricated state would be worse than returning "unavailable".
+    return {};
+}
+
+int32_t TouchNodeBackend::writeNode(int32_t deviceId, int32_t nodeFlag,
+                                    const std::string& info) {
+    if (deviceId != 0) {
+        LOG_W("node %d on device %d is unsupported", nodeFlag, deviceId);
+        return -1;
+    }
+
+    if (nodeFlag == kNodeDoubleTapEnable) {
+        bool enabled = false;
+        if (!parseSwitch(info, &enabled)) {
+            LOG_E("node 1 expects '0' or '1', got '%s'", info.c_str());
+            return -1;
+        }
+        return setDoubleTapEnabled(enabled) ? 0 : -1;
+    }
+
+    if (nodeFlag == kNodeFpEnable) {
+        bool enabled = false;
+        if (!parseSwitch(info, &enabled)) {
+            LOG_E("node 34 expects '0' or '1', got '%s'", info.c_str());
+            return -1;
+        }
+        return setFodEnabled(enabled) ? 0 : -1;
+    }
+
+    if (isFodNode(nodeFlag)) {
+        // Pin the required geometry even for FOD nodes the A52s cannot back.
+        // The write itself still reports unsupported.
+        (void)applyFodRect();
+    }
+
+    LOG_W("node %d is not backed by /sys/class/sec/tsp", nodeFlag);
+    return -1;
 }
 
 }  // namespace oplus_touch

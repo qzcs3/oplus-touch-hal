@@ -1,0 +1,70 @@
+; Reference SELinux CIL fragment for Samsung Galaxy A52s 5G (plat_sepolicy_vers=30.0)
+; HAL-M9: OPlus touch AIDL HAL (vendor.oplus.hardware.touch.IOplusTouch/default)
+;
+; Stage into target/vendor/etc/selinux/{vendor_sepolicy.cil,vendor_service_contexts,vendor_file_contexts}
+; ONLY when explicitly approved for vendor.img integration.
+;
+; Live labels on R5CR9221AAW (2026-12-09):
+;   /sys/class/sec                      u:object_r:sysfs:s0
+;   /sys/class/sec/tsp                  u:object_r:sysfs:s0 (symlink)
+;   /sys/devices/virtual/sec/tsp        u:object_r:sysfs_ss_writable:s0
+;   .../cmd, cmd_status, cmd_result     u:object_r:sysfs_sec:s0
+;
+; --- vendor_service_contexts ---
+; vendor.oplus.hardware.touch.IOplusTouch/default u:object_r:oplus_hal_touch_service:s0
+;
+; --- vendor_file_contexts ---
+; /(vendor|system/vendor|odm)/bin/hw/vendor\.oplus\.hardware\.touch-V2-service u:object_r:oplus_hal_touch_exec:s0
+;
+; --- vendor_sepolicy.cil ---
+; === HAL-M9: OPlus touch AIDL HAL (V2) ===
+(type oplus_hal_touch)
+(roletype object_r oplus_hal_touch)
+(type oplus_hal_touch_exec)
+(roletype object_r oplus_hal_touch_exec)
+(type oplus_hal_touch_service)
+(roletype object_r oplus_hal_touch_service)
+
+(typeattribute hal_touch)
+(typeattribute hal_touch_client)
+(typeattribute hal_touch_server)
+
+(typeattributeset domain (oplus_hal_touch))
+(typeattributeset halserverdomain (oplus_hal_touch))
+(typeattributeset mlstrustedsubject (oplus_hal_touch))
+(typeattributeset hal_touch (oplus_hal_touch))
+(typeattributeset hal_touch_server (oplus_hal_touch))
+(typeattributeset hal_touch_client (system_server_30_0))
+(typeattributeset file_type (oplus_hal_touch_exec))
+(typeattributeset exec_type (oplus_hal_touch_exec))
+(typeattributeset vendor_file_type (oplus_hal_touch_exec))
+(typeattributeset hal_service_type (oplus_hal_touch_service))
+(typeattributeset vendor_service (oplus_hal_touch_service))
+(typeattributeset service_manager_type (oplus_hal_touch_service))
+
+; Init domain transition
+(allow init_30_0 oplus_hal_touch_exec (file (read getattr map execute open)))
+(allow init_30_0 oplus_hal_touch (process (transition siginh rlimitinh)))
+(dontaudit init_30_0 oplus_hal_touch (process (noatsecure)))
+(allow oplus_hal_touch oplus_hal_touch_exec (file (read getattr map execute open entrypoint)))
+(typetransition init_30_0 oplus_hal_touch_exec process oplus_hal_touch)
+
+; ServiceManager & Binder IPC
+(allow hal_touch_server oplus_hal_touch_service (service_manager (add find)))
+(allow hal_touch_client oplus_hal_touch_service (service_manager (find)))
+(dontaudit untrusted_app_30_0 oplus_hal_touch_service (service_manager (find)))
+(allow hal_touch_client hal_touch_server (binder (call transfer)))
+(allow hal_touch_server hal_touch_client (binder (transfer)))
+(allow hal_touch_client hal_touch_server (fd (use)))
+(allow hal_touch_server servicemanager_30_0 (binder (call transfer)))
+(allow servicemanager_30_0 hal_touch_server (binder (call transfer)))
+(allow servicemanager_30_0 hal_touch_server (dir (search)))
+(allow servicemanager_30_0 hal_touch_server (file (read open)))
+(allow servicemanager_30_0 hal_touch_server (process (getattr)))
+
+; Samsung sec/tsp command interface (sysfs_sec file, parent sysfs_ss_writable dir)
+(allow oplus_hal_touch sysfs (dir (search read open getattr)))
+(allow oplus_hal_touch sysfs (lnk_file (read getattr)))
+(allow oplus_hal_touch sysfs_ss_writable (dir (search read open getattr)))
+(allow oplus_hal_touch sysfs_sec (dir (search read open getattr)))
+(allow oplus_hal_touch sysfs_sec (file (read write open getattr)))

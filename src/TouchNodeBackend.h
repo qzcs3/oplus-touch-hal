@@ -1,53 +1,87 @@
-// TouchNodeBackend - runtime presence-probed node backends for the Oplus touch HAL.
+// TouchNodeBackend - Samsung sec/tsp command backend for the Oplus touch HAL.
 //
-// OS16 (hbp5) ships /dev/hbp_core|hbp0|hbp1 plus /proc/touchpanel/* sysfs
-// nodes. X6739 (MTK) carries neither; its touch gesture state lives in
-// /proc/gesture_function and /proc/gesture_state. This module exposes only
-// presence probes and the sysfs node I/O used by the AIDL methods. HBP character
-// devices are *probed*, never opened: the HBP wire protocol belongs to the
-// donor's touchDaemon and is not available on this target.
+// The ColorOS IOplusTouch HAL normally drives /proc/touchpanel/<node> on the
+// donor OnePlus Ace 6.  The Galaxy A52s (a52sxq, SM7325) has no such interface:
+// its STM touch controller is driven through the single Samsung command node
+// /sys/class/sec/tsp/cmd plus the read-only cmd_status/cmd_result files.
 //
-// Every probe happens at call time. Nothing here is cached as a startup gate,
-// so a backend that appears after boot is picked up on the next AIDL call.
+// This backend exposes only the operations that have both donor metadata and a
+// real Samsung driver command:
+//
+//   node 1   double_tap_enable        -> aot_enable,<0|1>
+//   node 34  fp_enable                -> set_fod_rect,... then fod_enable,<0|1>
+//
+// Every other ColorOS node flag is reported unsupported (-1 / empty string),
+// matching the donor's "no path -> -1" behaviour.  No value is invented and no
+// gesture data is synthesized.
+//
+// The mandatory FOD rectangle is emitted once on daemon startup and pinned
+// before every fingerprint-related request.  The A52s panel only works with
+// exactly 421,2018,659,2256; changing it breaks touch input.
 
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 namespace oplus_touch {
 
-enum class Backend {
-    Gesture,      // /proc/gesture_function + /proc/gesture_state (live on X6739)
-    Touchpanel,   // /proc/touchpanel/<node> (OS16 sysfs fallback)
-    Hbp,          // /dev/hbp_core|hbp0|hbp1 present; transport owned by touchDaemon
-};
+// Node flags from com.oplus.touchnode.OplusTouchNodeManager and the donor
+// service node table.
+constexpr int32_t kNodeDoubleTapEnable = 1;      // double_tap_enable
+constexpr int32_t kNodeFpEnable = 34;            // fp_enable
+constexpr int32_t kNodeFingerprintPrevent = 160; // fingerprint_prevent
+constexpr int32_t kNodeFingerprintActive = 189;  // fingerprint_active
+constexpr int32_t kNodeFpEnroll = 198;           // fp_enroll
+constexpr int32_t kNodeFpUnlockStatus = 199;     // fp_unlock_status
+constexpr int32_t kNodeFpGripEnable = 679;       // fp_grip_enable
+
+// Exact rectangle required by the A52s panel.  Do not parameterise this.
+constexpr const char* kFodRectCommand = "set_fod_rect,421,2018,659,2256";
 
 class TouchNodeBackend {
 public:
-    static constexpr const char* kHbpCore = "/dev/hbp_core";
-    static constexpr const char* kHbp0 = "/dev/hbp0";
-    static constexpr const char* kHbp1 = "/dev/hbp1";
-    static constexpr const char* kTouchpanelDir = "/proc/touchpanel";
-    static constexpr const char* kGestureFunction = "/proc/gesture_function";
-    static constexpr const char* kGestureState = "/proc/gesture_state";
+    TouchNodeBackend();
+    TouchNodeBackend(std::string cmdPath, std::string statusPath, std::string resultPath);
+    virtual ~TouchNodeBackend();
 
-    // Call-time presence probes (no caching, no startup gate).
-    static bool hbpPresent();
-    static bool touchpanelPresent();
-    static bool gesturePresent();
+    // Writes the mandatory FOD rectangle.  Called from main() at startup and
+    // before every fingerprint-related node operation.
+    bool applyFodRect();
 
-    // Maps an AIDL nodeFlag to the OS16 sysfs file. Returns false when the
-    // file is not present on this boot.
-    static bool touchpanelNodePath(int32_t nodeFlag, std::string* path);
+    // aot_enable,<0|1>
+    bool setDoubleTapEnabled(bool enabled);
 
-    // Sysfs node I/O. Returns true / 0 on success.
-    static bool readTouchpanelNode(int32_t nodeFlag, std::string* out);
-    static int32_t writeTouchpanelNode(int32_t nodeFlag, const std::string& info);
+    // set_fod_rect + fod_enable,<0|1>
+    bool setFodEnabled(bool enabled);
 
-    // Diagnostic selection only: the service still falls through on failure.
-    static Backend preferredBackend(int32_t nodeFlag);
-    static const char* backendName(Backend backend);
+    // Donor semantics: 1 when the node is backed, -1 when it is not.
+    int32_t isSupported(int32_t deviceId, int32_t nodeFlag) const;
+
+    // Donor semantics: empty string when the node is not backed.
+    std::string readNode(int32_t deviceId, int32_t nodeFlag) const;
+
+    // Donor semantics: >= 0 on success, -1 on an unsupported node or failure.
+    int32_t writeNode(int32_t deviceId, int32_t nodeFlag, const std::string& info);
+
+    static bool isFodNode(int32_t nodeFlag);
+
+protected:
+    // Overridable seams used by the host tests.  Production uses sysfs only.
+    virtual bool writeCommand(const std::string& command);
+    virtual std::string readSysfs(const std::string& path) const;
+    virtual bool commandNodePresent() const;
+    virtual void sleepMs(int milliseconds) const;
+
+private:
+    // Caller must hold mMutex.
+    int32_t executeLocked(const std::string& command, std::string* result);
+
+    std::string mCmdPath;
+    std::string mStatusPath;
+    std::string mResultPath;
+    mutable std::mutex mMutex;
 };
 
 }  // namespace oplus_touch
