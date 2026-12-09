@@ -9,8 +9,11 @@ The framework half is unchanged: system_server talks to
 implementation that drives the Samsung touch controller through
 `/sys/class/sec/tsp/cmd` instead of the donor's `/proc/touchpanel/*`.
 
-> Status: source implemented, built, and host-tested. Not staged into
-> `target/`, not flashed, and not yet validated on a booted device.
+> Status: source implemented, built, host-tested, and **live on the A52s** as of
+> `v14` (2026-12-09): `vendor.touch-aidl-1` runs as `u:r:oplus_hal_touch:s0`
+> with `0` AVCs, emits `set_fod_rect,421,2018,659,2256` at `t=6.90s`, and the
+> framework's `aot_enable` write round-trips `OK`. Physical double-tap and
+> fingerprint-unlock checks remain manual.
 
 ## What it does
 
