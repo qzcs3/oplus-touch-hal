@@ -1,5 +1,9 @@
 #include "TouchNodeBackend.h"
 
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -167,13 +171,35 @@ bool TouchNodeBackend::writeSysfs(const std::string& path, const std::string& da
     return ok;
 }
 
+std::string TouchNodeBackend::readDisplayStateProp() const {
+#if defined(__ANDROID__)
+    char value[PROP_VALUE_MAX] = {};
+    const int len = __system_property_get("debug.tracing.screen_state", value);
+    return len > 0 ? std::string(value, static_cast<size_t>(len)) : std::string();
+#else
+    return {};  // host tests override this seam
+#endif
+}
+
 bool TouchNodeBackend::isScreenOnLocked() const {
     const std::string dpms = readSysfs(mDpmsPath);
+    if (dpms == "Off" || dpms == "off") return false;
+
+    // DPMS stays "On" while the AOD is showing, so it alone cannot tell a
+    // dozing panel from an interactive one.  SurfaceFlinger publishes
+    // Display.STATE_* in debug.tracing.screen_state: 0 off, 1 on, 2 doze,
+    // 3 doze_suspend, 4 vr, 5 on_suspend.  On this device the AOD reports
+    // DOZE/DOZE_SUSPEND and occasionally "4", so only 1 is interactive.
+    const std::string state = readDisplayStateProp();
+    if (!state.empty()) {
+        return state == "1";
+    }
+
     if (dpms.empty()) {
-        // No DPMS node: never risk disabling a panel we cannot observe.
+        // Neither source: never risk disabling a panel we cannot observe.
         return true;
     }
-    return dpms != "Off" && dpms != "off";
+    return true;
 }
 
 void TouchNodeBackend::enterLowPowerIfNeededLocked() {
@@ -190,17 +216,29 @@ void TouchNodeBackend::exitLowPowerIfNeededLocked() {
     LOG_W("panel on: touch device reopened, leaving low-power mode");
 }
 
+void TouchNodeBackend::refreshDisplayStateLocked() {
+    mScreenOn = isScreenOnLocked();
+    if (mScreenOn) {
+        // Require the panel to stay interactive for about a second: an AOD
+        // tap briefly lights the panel up and must not reopen the touch
+        // device in the middle of a double-tap.
+        if (++mOnPolls >= kReopenPolls) {
+            exitLowPowerIfNeededLocked();
+        }
+    } else {
+        mOnPolls = 0;
+        enterLowPowerIfNeededLocked();
+    }
+}
+
+void TouchNodeBackend::pollDisplayState() {
+    const std::lock_guard<std::mutex> lock(mMutex);
+    refreshDisplayStateLocked();
+}
+
 void TouchNodeBackend::monitorLoop() {
     while (mMonitorRunning.load()) {
-        {
-            const std::lock_guard<std::mutex> lock(mMutex);
-            mScreenOn = isScreenOnLocked();
-            if (mScreenOn) {
-                exitLowPowerIfNeededLocked();
-            } else {
-                enterLowPowerIfNeededLocked();
-            }
-        }
+        pollDisplayState();
         sleepMs(250);
     }
 }
@@ -316,11 +354,14 @@ int32_t TouchNodeBackend::writeNode(int32_t deviceId, int32_t nodeFlag,
         if (!setDoubleTapEnabled(enabled)) return -1;
         const std::lock_guard<std::mutex> lock(mMutex);
         mDoubleTapEnabled = enabled;
-        mScreenOn = isScreenOnLocked();
-        if (!enabled || mScreenOn) {
+        if (!enabled) {
+            // Explicit disable always restores touch input.
+            mOnPolls = 0;
             exitLowPowerIfNeededLocked();
         } else {
-            enterLowPowerIfNeededLocked();
+            // Enabling while the panel is already off closes the device at
+            // once; reopening is debounced by the monitor thread.
+            refreshDisplayStateLocked();
         }
         return 0;
     }

@@ -81,3 +81,5 @@
 ; /sys/class/input/inputN/enabled) so the STM controller enters AOT low-power mode.
 (allow oplus_hal_touch sysfs (file (read open getattr)))
 (allow oplus_hal_touch sysfs_ss_writable (file (read write open getattr)))
+; AOD detection: Display.STATE_* via debug.tracing.screen_state (dpms stays On while dozing).
+(allow oplus_hal_touch debug_prop (file (read getattr map open)))

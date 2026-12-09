@@ -9,23 +9,25 @@ The framework half is unchanged: system_server talks to
 implementation that drives the Samsung touch controller through
 `/sys/class/sec/tsp/cmd` instead of the donor's `/proc/touchpanel/*`.
 
-> Status: **live on the A52s** (`v14`/`v15`, re-verified `v19` on 2026-12-10):
-> `vendor.touch-aidl-1` runs as `u:r:oplus_hal_touch:s0` with `0` AVCs (total
-> `avc: denied` = 0 across early dmesg, 272k-line logcat and late dmesg), emits
-> `set_fod_rect,421,2018,659,2256` at `t=6.876s`, and the framework's
-> `aot_enable` write round-trips `OK`.
+> Status: **live on the A52s** (`v14`/`v15`, re-verified `v19`/`v20` on
+> 2026-12-10): `vendor.touch-aidl-1` runs as `u:r:oplus_hal_touch:s0` with
+> `0` AVCs (total `avc: denied` = 0 across early dmesg, logcat and late dmesg
+> in both captures), emits `set_fod_rect,421,2018,659,2256` at `t=6.83s`, and
+> the framework's `aot_enable` write round-trips `OK`.
 >
-> **Double-tap-to-wake (`v19`):** ColorOS never closes the touch input device on
-> screen off, so the STM controller never entered low-power mode and the gesture
-> was never reported. The backend now polls
-> `/sys/class/drm/card0-DSI-1/dpms` (250 ms) and writes `0`/`1` to
-> `/sys/class/sec/tsp/input/enabled`, which makes the controller enter/leave AOT
-> low-power mode. Physically verified: `ENTER(20)` → user double tap →
-> `SINGLE TAP: 8` / `gesture_event: AOT` → screen wakes (`mLastWakeReason=6`).
+> **Double-tap-to-wake (`v19`/`v20`):** ColorOS never closes the touch input
+> device on screen off, so the STM controller never entered low-power mode and
+> the gesture was never reported. The backend now polls the panel state every
+> 250 ms (`/sys/class/drm/card0-DSI-1/dpms` plus `debug.tracing.screen_state`,
+> where only state `1` counts as interactive — AOD reports 2/3 and
+> intermittently 4 while dpms stays `On`) and writes `0`/`1` to
+> `/sys/class/sec/tsp/input/enabled`, which makes the controller enter/leave
+> AOT low-power mode. Reopening is debounced (4 consecutive On polls ≈ 1 s)
+> because an AOD tap pulses dpms On between the two taps. Physically verified:
+> `ENTER(20)` → user double tap → `SINGLE TAP: 8` / `gesture_event: AOT` →
+> screen wakes (`mLastWakeReason=6`); 7 AOD wakes in one boot in `v20`.
 >
-> **Known limitations (documented, not scheduled):** DT2W does not work while
-> the AOD is showing (DRM `dpms` stays `On`, so low-power mode is left; no
-> reliable AOD-state node exists on this kernel), and fingerprint enrollment
+> **Known limitations (documented, not scheduled):** fingerprint enrollment
 > does not complete against the Samsung HIDL 3.0 HAL (no lock-screen FOD icon;
 > the `sensor_type=optical` prop only changes the framework's reported sensor
 > type).

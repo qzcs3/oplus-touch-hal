@@ -87,14 +87,22 @@ protected:
     // Overridable seams used by the host tests.  Production uses sysfs only.
     virtual bool writeCommand(const std::string& command);
     virtual std::string readSysfs(const std::string& path) const;
+    // Android Display.STATE_* from debug.tracing.screen_state (0 off, 1 on,
+    // 2 doze, 3 doze_suspend, 4 vr, 5 on_suspend).  Empty when unavailable.
+    virtual std::string readDisplayStateProp() const;
     virtual bool writeSysfs(const std::string& path, const std::string& data);
     virtual bool commandNodePresent() const;
     virtual void sleepMs(int milliseconds) const;
+    // Re-evaluates the panel state and enters/leaves low-power mode under the
+    // backend lock.  The monitor thread calls this every 250 ms; the host
+    // tests drive it directly.
+    void pollDisplayState();
 
 private:
     // Caller must hold mMutex.
     int32_t executeLocked(const std::string& command, std::string* result);
     bool isScreenOnLocked() const;
+    void refreshDisplayStateLocked();
     void enterLowPowerIfNeededLocked();
     void exitLowPowerIfNeededLocked();
     void monitorLoop();
@@ -110,6 +118,10 @@ private:
     bool mScreenOn = true;
     bool mDoubleTapEnabled = false;
     bool mInputClosed = false;
+    // Consecutive "interactive" polls required before the touch device is
+    // reopened; keeps brief AOD dpms pulses from bouncing the controller.
+    int mOnPolls = 0;
+    static constexpr int kReopenPolls = 4;
 
     std::atomic<bool> mMonitorRunning{false};
     std::thread mMonitorThread;

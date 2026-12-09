@@ -104,8 +104,11 @@ public:
                                         "/mock/enabled", "/mock/dpms") {}
 
     std::string dpms = "On";
+    std::string displayState = "1";
     std::vector<std::string> commands;
     std::vector<std::pair<std::string, std::string>> fileWrites;
+
+    void poll() { pollDisplayState(); }
 
 protected:
     bool commandNodePresent() const override { return true; }
@@ -120,6 +123,8 @@ protected:
         if (path == "/mock/dpms") return dpms;
         return {};
     }
+
+    std::string readDisplayStateProp() const override { return displayState; }
 
     bool writeSysfs(const std::string& path, const std::string& data) override {
         fileWrites.emplace_back(path, data);
@@ -137,11 +142,16 @@ void testScreenOffLowPower() {
                   off.fileWrites[0].second == "0",
           "panel off + AOT on closes the touch device (low-power entry)");
 
-    // Panel returns: the framework writes AOT again and touch is reopened.
+    // Panel returns: reopening is debounced so a short AOD pulse cannot
+    // reopen the device between two taps.
     off.dpms = "On";
-    check(off.writeNode(0, 1, "1") == 0, "AOT write on panel on succeeds");
+    off.poll();
+    off.poll();
+    off.poll();
+    check(off.fileWrites.size() == 1, "brief panel-on pulse does not reopen");
+    off.poll();
     check(off.fileWrites.size() == 2 && off.fileWrites[1].second == "1",
-          "panel on reopens the touch device");
+          "sustained panel on reopens the touch device");
 
     ScreenMockBackend disabled;
     disabled.dpms = "Off";
@@ -152,6 +162,30 @@ void testScreenOffLowPower() {
     noDpms.dpms.clear();
     check(noDpms.writeNode(0, 1, "1") == 0, "missing DPMS node is tolerated");
     check(noDpms.fileWrites.empty(), "missing DPMS node never closes the device");
+}
+
+void testAodLowPower() {
+    // DPMS stays "On" while the AOD is displayed; screen_state is the only
+    // signal that separates a dozing panel from an interactive one.
+    ScreenMockBackend aod;
+    aod.dpms = "On";
+    aod.displayState = "2";  // Display.STATE_DOZE
+    check(aod.writeNode(0, 1, "1") == 0, "AOT enable succeeds while the AOD is showing");
+    check(aod.fileWrites.size() == 1 && aod.fileWrites[0].second == "0",
+          "AOD (dpms On, state DOZE) keeps low-power mode");
+
+    aod.displayState = "3";  // Display.STATE_DOZE_SUSPEND
+    check(aod.writeNode(0, 1, "1") == 0, "AOT write during DOZE_SUSPEND succeeds");
+    check(aod.fileWrites.size() == 1, "DOZE_SUSPEND keeps the device closed");
+
+    aod.displayState = "1";  // Display.STATE_ON
+    aod.poll();
+    aod.poll();
+    aod.poll();
+    check(aod.fileWrites.size() == 1, "brief wake pulse keeps low-power mode");
+    aod.poll();
+    check(aod.fileWrites.size() == 2 && aod.fileWrites[1].second == "1",
+          "sustained screen on reopens the touch device");
 }
 
 void testFodPinning() {
@@ -215,6 +249,7 @@ int main() {
     testReadsAreEmpty();
     testDoubleTapMapping();
     testScreenOffLowPower();
+    testAodLowPower();
     testFodPinning();
     testUnsupportedNodes();
     testFailureStatuses();
