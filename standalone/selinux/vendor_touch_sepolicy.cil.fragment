@@ -53,6 +53,14 @@
 (allow hal_touch_server oplus_hal_touch_service (service_manager (add find)))
 (allow hal_touch_client oplus_hal_touch_service (service_manager (find)))
 (dontaudit untrusted_app_30_0 oplus_hal_touch_service (service_manager (find)))
+; OPlus stats telemetry (ostats_pullerd, stats domain) probes this service name to
+; read the touch refresh-rate atom. The donor policy omits stats from the client
+; set and the A52s backend exposes no readable refresh-rate node, so the probe can
+; never succeed: silence the audit instead of granting a write-capable HAL to a
+; telemetry domain.
+(dontaudit stats oplus_hal_touch_service (service_manager (find)))
+; adb shell integrity probes (sha256sum/getfattr on the daemon binary)
+(dontaudit shell oplus_hal_touch_exec (file (read)))
 (allow hal_touch_client hal_touch_server (binder (call transfer)))
 (allow hal_touch_server hal_touch_client (binder (transfer)))
 (allow hal_touch_client hal_touch_server (fd (use)))

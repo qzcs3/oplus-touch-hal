@@ -10,9 +10,13 @@ implementation that drives the Samsung touch controller through
 `/sys/class/sec/tsp/cmd` instead of the donor's `/proc/touchpanel/*`.
 
 > Status: source implemented, built, host-tested, and **live on the A52s** as of
-> `v14` (2026-12-09): `vendor.touch-aidl-1` runs as `u:r:oplus_hal_touch:s0`
-> with `0` AVCs, emits `set_fod_rect,421,2018,659,2256` at `t=6.90s`, and the
-> framework's `aot_enable` write round-trips `OK`. Physical double-tap and
+> `v14` (2026-12-09), audit-clean as of `v15`: `vendor.touch-aidl-1` runs as
+> `u:r:oplus_hal_touch:s0` with `0` AVCs, emits
+> `set_fod_rect,421,2018,659,2256` at `t=7.11s`, and the framework's
+> `aot_enable` write round-trips `OK`. In `v15` the last residual denial — the
+> `ostats_pullerd` telemetry `find` on the touch instance — was removed with a
+> `dontaudit` rule (no client grant), giving `0` touch-related AVCs across a
+> `425 s` continuous capture that includes the probe. Physical double-tap and
 > fingerprint-unlock checks remain manual.
 
 ## What it does
@@ -132,7 +136,13 @@ CIL for the A52s `30.0` policy:
   `oplus_hal_touch_service`;
 - `system_server_30_0` as the client;
 - `sysfs` traversal, `sysfs_ss_writable` directory search, and
-  `sysfs_sec` file read/write for the command node.
+  `sysfs_sec` file read/write for the command node;
+- two `dontaudit` rules for probes that must stay denied:
+  `(dontaudit stats oplus_hal_touch_service (service_manager (find)))` — the OPlus
+  stats puller reads a refresh-rate atom for which the A52s panel has no readable
+  node, and the donor policy also omits `stats` from the client set — and
+  `(dontaudit shell oplus_hal_touch_exec (file (read)))` for adb integrity probes.
+  Neither grants access; they only stop the audit noise.
 
 Staging into `target/vendor/etc/selinux/` is intentionally not automated; do it
 only with explicit approval for a vendor image integration.
