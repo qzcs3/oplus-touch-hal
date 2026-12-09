@@ -76,3 +76,8 @@
 (allow oplus_hal_touch sysfs_ss_writable (dir (search read open getattr)))
 (allow oplus_hal_touch sysfs_sec (dir (search read open getattr)))
 (allow oplus_hal_touch sysfs_sec (file (read write open getattr)))
+; Screen-off gesture plumbing: read panel DPMS state and close/open the touch
+; input device (/sys/class/sec/tsp/enabled, same sysfs_ss_writable attr as
+; /sys/class/input/inputN/enabled) so the STM controller enters AOT low-power mode.
+(allow oplus_hal_touch sysfs (file (read open getattr)))
+(allow oplus_hal_touch sysfs_ss_writable (file (read write open getattr)))

@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <deque>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -87,11 +88,70 @@ void testDoubleTapMapping() {
     check(backend.commands.size() == 2 && backend.commands.back() == "aot_enable,0",
           "node 1 disable maps to aot_enable,0");
 
-    check(backend.writeNode(0, 1, "2") == -1, "node 1 rejects out-of-range value");
-    check(backend.commands.size() == 2, "rejected value produces no write");
+    // ColorOS writes the close type (2) when disabling the gesture.
+    check(backend.writeNode(0, 1, "2") == 0, "node 1 accepts close type 2 as disable");
+    check(backend.commands.size() == 3 && backend.commands.back() == "aot_enable,0",
+          "close type 2 maps to aot_enable,0");
 
     check(backend.writeNode(0, 1, "true") == -1, "node 1 rejects non-numeric value");
-    check(backend.commands.size() == 2, "non-numeric value produces no write");
+    check(backend.commands.size() == 3, "non-numeric value produces no write");
+}
+
+class ScreenMockBackend : public oplus_touch::TouchNodeBackend {
+public:
+    ScreenMockBackend()
+        : oplus_touch::TouchNodeBackend("/mock/cmd", "/mock/status", "/mock/result",
+                                        "/mock/enabled", "/mock/dpms") {}
+
+    std::string dpms = "On";
+    std::vector<std::string> commands;
+    std::vector<std::pair<std::string, std::string>> fileWrites;
+
+protected:
+    bool commandNodePresent() const override { return true; }
+
+    bool writeCommand(const std::string& command) override {
+        commands.push_back(command);
+        return true;
+    }
+
+    std::string readSysfs(const std::string& path) const override {
+        if (path == "/mock/status" || path == "/mock/result") return "OK";
+        if (path == "/mock/dpms") return dpms;
+        return {};
+    }
+
+    bool writeSysfs(const std::string& path, const std::string& data) override {
+        fileWrites.emplace_back(path, data);
+        return true;
+    }
+
+    void sleepMs(int) const override {}
+};
+
+void testScreenOffLowPower() {
+    ScreenMockBackend off;
+    off.dpms = "Off";
+    check(off.writeNode(0, 1, "1") == 0, "AOT enable succeeds while panel is off");
+    check(off.fileWrites.size() == 1 && off.fileWrites[0].first == "/mock/enabled" &&
+                  off.fileWrites[0].second == "0",
+          "panel off + AOT on closes the touch device (low-power entry)");
+
+    // Panel returns: the framework writes AOT again and touch is reopened.
+    off.dpms = "On";
+    check(off.writeNode(0, 1, "1") == 0, "AOT write on panel on succeeds");
+    check(off.fileWrites.size() == 2 && off.fileWrites[1].second == "1",
+          "panel on reopens the touch device");
+
+    ScreenMockBackend disabled;
+    disabled.dpms = "Off";
+    check(disabled.writeNode(0, 1, "0") == 0, "AOT disable succeeds while panel is off");
+    check(disabled.fileWrites.empty(), "panel off without AOT leaves the device open");
+
+    ScreenMockBackend noDpms;
+    noDpms.dpms.clear();
+    check(noDpms.writeNode(0, 1, "1") == 0, "missing DPMS node is tolerated");
+    check(noDpms.fileWrites.empty(), "missing DPMS node never closes the device");
 }
 
 void testFodPinning() {
@@ -154,6 +214,7 @@ int main() {
     testSupportMatrix();
     testReadsAreEmpty();
     testDoubleTapMapping();
+    testScreenOffLowPower();
     testFodPinning();
     testUnsupportedNodes();
     testFailureStatuses();

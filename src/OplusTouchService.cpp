@@ -56,6 +56,10 @@ class OplusTouchService : public ::aidl::vendor::oplus::hardware::touch::BnOplus
 public:
     OplusTouchService() = default;
 
+    // Keeps the STM controller in AOT low-power mode while the panel is off
+    // (ColorOS never closes the touch input device the way Samsung does).
+    void startDisplayStateMonitor() { mBackend.startDisplayStateMonitor(); }
+
     // Emits the mandatory FOD rectangle on daemon startup.
     void pinStartupFodRect() {
         for (int attempt = 0; attempt < kFodRectAttempts; ++attempt) {
@@ -199,6 +203,7 @@ int main(int argc, char** argv) {
     __android_log_print(ANDROID_LOG_INFO, kTag, "registered %s", instance.c_str());
 
     service->pinStartupFodRect();
+    service->startDisplayStateMonitor();
 
     ABinderProcess_joinThreadPool();
     return 0;

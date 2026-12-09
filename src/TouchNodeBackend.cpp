@@ -85,12 +85,17 @@ TouchNodeBackend::TouchNodeBackend()
                        "/sys/class/sec/tsp/cmd_result") {}
 
 TouchNodeBackend::TouchNodeBackend(std::string cmdPath, std::string statusPath,
-                                   std::string resultPath)
+                                   std::string resultPath, std::string inputEnabledPath,
+                                   std::string dpmsPath)
     : mCmdPath(std::move(cmdPath)),
       mStatusPath(std::move(statusPath)),
-      mResultPath(std::move(resultPath)) {}
+      mResultPath(std::move(resultPath)),
+      mInputEnabledPath(std::move(inputEnabledPath)),
+      mDpmsPath(std::move(dpmsPath)) {}
 
-TouchNodeBackend::~TouchNodeBackend() = default;
+TouchNodeBackend::~TouchNodeBackend() {
+    stopDisplayStateMonitor();
+}
 
 bool TouchNodeBackend::isFodNode(int32_t nodeFlag) {
     switch (nodeFlag) {
@@ -144,6 +149,70 @@ std::string TouchNodeBackend::readSysfs(const std::string& path) const {
     }
     ::close(fd);
     return trim(std::move(value));
+}
+
+bool TouchNodeBackend::writeSysfs(const std::string& path, const std::string& data) {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        LOG_E("open %s failed: %s", path.c_str(), std::strerror(errno));
+        return false;
+    }
+    const bool ok = writeAll(fd, data);
+    const int savedErrno = errno;
+    ::close(fd);
+    if (!ok) {
+        LOG_E("write '%s' to %s failed: %s", data.c_str(), path.c_str(),
+              std::strerror(savedErrno));
+    }
+    return ok;
+}
+
+bool TouchNodeBackend::isScreenOnLocked() const {
+    const std::string dpms = readSysfs(mDpmsPath);
+    if (dpms.empty()) {
+        // No DPMS node: never risk disabling a panel we cannot observe.
+        return true;
+    }
+    return dpms != "Off" && dpms != "off";
+}
+
+void TouchNodeBackend::enterLowPowerIfNeededLocked() {
+    if (mScreenOn || !mDoubleTapEnabled || mInputClosed) return;
+    if (!writeSysfs(mInputEnabledPath, "0")) return;
+    mInputClosed = true;
+    LOG_W("panel off: touch device closed so the STM controller enters AOT low-power mode");
+}
+
+void TouchNodeBackend::exitLowPowerIfNeededLocked() {
+    if (!mInputClosed) return;
+    if (!writeSysfs(mInputEnabledPath, "1")) return;
+    mInputClosed = false;
+    LOG_W("panel on: touch device reopened, leaving low-power mode");
+}
+
+void TouchNodeBackend::monitorLoop() {
+    while (mMonitorRunning.load()) {
+        {
+            const std::lock_guard<std::mutex> lock(mMutex);
+            mScreenOn = isScreenOnLocked();
+            if (mScreenOn) {
+                exitLowPowerIfNeededLocked();
+            } else {
+                enterLowPowerIfNeededLocked();
+            }
+        }
+        sleepMs(250);
+    }
+}
+
+void TouchNodeBackend::startDisplayStateMonitor() {
+    if (mMonitorRunning.exchange(true)) return;
+    mMonitorThread = std::thread(&TouchNodeBackend::monitorLoop, this);
+}
+
+void TouchNodeBackend::stopDisplayStateMonitor() {
+    if (!mMonitorRunning.exchange(false)) return;
+    if (mMonitorThread.joinable()) mMonitorThread.join();
 }
 
 void TouchNodeBackend::sleepMs(int milliseconds) const {
@@ -234,11 +303,26 @@ int32_t TouchNodeBackend::writeNode(int32_t deviceId, int32_t nodeFlag,
 
     if (nodeFlag == kNodeDoubleTapEnable) {
         bool enabled = false;
+        // ColorOS encodes "disabled" as the close type (0, or 2 when the LCD
+        // TP feature is on), so accept 2 as off as well.
         if (!parseSwitch(info, &enabled)) {
-            LOG_E("node 1 expects '0' or '1', got '%s'", info.c_str());
-            return -1;
+            if (trim(info) == "2") {
+                enabled = false;
+            } else {
+                LOG_E("node 1 expects '0', '1' or '2', got '%s'", info.c_str());
+                return -1;
+            }
         }
-        return setDoubleTapEnabled(enabled) ? 0 : -1;
+        if (!setDoubleTapEnabled(enabled)) return -1;
+        const std::lock_guard<std::mutex> lock(mMutex);
+        mDoubleTapEnabled = enabled;
+        mScreenOn = isScreenOnLocked();
+        if (!enabled || mScreenOn) {
+            exitLowPowerIfNeededLocked();
+        } else {
+            enterLowPowerIfNeededLocked();
+        }
+        return 0;
     }
 
     if (nodeFlag == kNodeFpEnable) {

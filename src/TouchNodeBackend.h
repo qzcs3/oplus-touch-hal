@@ -21,9 +21,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace oplus_touch {
 
@@ -43,8 +45,22 @@ constexpr const char* kFodRectCommand = "set_fod_rect,421,2018,659,2256";
 class TouchNodeBackend {
 public:
     TouchNodeBackend();
-    TouchNodeBackend(std::string cmdPath, std::string statusPath, std::string resultPath);
+    TouchNodeBackend(std::string cmdPath, std::string statusPath, std::string resultPath,
+                     std::string inputEnabledPath = "/sys/class/sec/tsp/input/enabled",
+                     std::string dpmsPath = "/sys/class/drm/card0-DSI-1/dpms");
     virtual ~TouchNodeBackend();
+
+    // Screen-off gesture support.
+    //
+    // The Samsung driver only enters its low-power AOT (double-tap) mode from
+    // stm_ts_input_close(), i.e. when userspace disables/closes the touch
+    // input device.  Samsung's framework does that on screen off; ColorOS
+    // does not, so the controller stays in normal mode and never reports the
+    // double-tap gesture.  This monitor mirrors the Samsung behaviour: it
+    // closes the input device while the panel is off and AOT is enabled, and
+    // reopens it as soon as the panel is on.
+    void startDisplayStateMonitor();
+    void stopDisplayStateMonitor();
 
     // Writes the mandatory FOD rectangle.  Called from main() at startup and
     // before every fingerprint-related node operation.
@@ -71,17 +87,32 @@ protected:
     // Overridable seams used by the host tests.  Production uses sysfs only.
     virtual bool writeCommand(const std::string& command);
     virtual std::string readSysfs(const std::string& path) const;
+    virtual bool writeSysfs(const std::string& path, const std::string& data);
     virtual bool commandNodePresent() const;
     virtual void sleepMs(int milliseconds) const;
 
 private:
     // Caller must hold mMutex.
     int32_t executeLocked(const std::string& command, std::string* result);
+    bool isScreenOnLocked() const;
+    void enterLowPowerIfNeededLocked();
+    void exitLowPowerIfNeededLocked();
+    void monitorLoop();
 
     std::string mCmdPath;
     std::string mStatusPath;
     std::string mResultPath;
+    std::string mInputEnabledPath;
+    std::string mDpmsPath;
     mutable std::mutex mMutex;
+
+    // Screen-off gesture bookkeeping.  Guarded by mMutex.
+    bool mScreenOn = true;
+    bool mDoubleTapEnabled = false;
+    bool mInputClosed = false;
+
+    std::atomic<bool> mMonitorRunning{false};
+    std::thread mMonitorThread;
 };
 
 }  // namespace oplus_touch
