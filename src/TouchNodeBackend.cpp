@@ -182,23 +182,28 @@ std::string TouchNodeBackend::readDisplayStateProp() const {
 }
 
 bool TouchNodeBackend::isScreenOnLocked() const {
+    // The DRM panel state is the primary signal: "Off" means the panel is
+    // dark (steady AOD included) and "On" means it is lit.  Do NOT gate on
+    // debug.tracing.screen_state here: after a double-tap wake ColorOS
+    // lights the panel but stays in Display.STATE_DOZE (2) until the first
+    // touch input promotes it to interactive.  Requiring state "1" would
+    // deadlock — the touch device stays closed, so the promoting touch can
+    // never arrive (verified live: dpms On + state 2 for ~10 s after an AOT
+    // wake, enabled stuck at 0).  The reopen debounce in
+    // refreshDisplayStateLocked() is what keeps an AOD tap brightening from
+    // reopening the device between the two taps of a double-tap.
     const std::string dpms = readSysfs(mDpmsPath);
     if (dpms == "Off" || dpms == "off") return false;
+    if (!dpms.empty()) return true;
 
-    // DPMS stays "On" while the AOD is showing, so it alone cannot tell a
-    // dozing panel from an interactive one.  SurfaceFlinger publishes
-    // Display.STATE_* in debug.tracing.screen_state: 0 off, 1 on, 2 doze,
-    // 3 doze_suspend, 4 vr, 5 on_suspend.  On this device the AOD reports
-    // DOZE/DOZE_SUSPEND and occasionally "4", so only 1 is interactive.
+    // DPMS unreadable: fall back to SurfaceFlinger Display.STATE_* from
+    // debug.tracing.screen_state (0 off, 1 on, 2 doze, 3 doze_suspend,
+    // 4 vr, 5 on_suspend); only 1 counts as interactive.
     const std::string state = readDisplayStateProp();
     if (!state.empty()) {
         return state == "1";
     }
-
-    if (dpms.empty()) {
-        // Neither source: never risk disabling a panel we cannot observe.
-        return true;
-    }
+    // Neither source: never risk disabling a panel we cannot observe.
     return true;
 }
 
@@ -219,9 +224,10 @@ void TouchNodeBackend::exitLowPowerIfNeededLocked() {
 void TouchNodeBackend::refreshDisplayStateLocked() {
     mScreenOn = isScreenOnLocked();
     if (mScreenOn) {
-        // Require the panel to stay interactive for about a second: an AOD
-        // tap briefly lights the panel up and must not reopen the touch
-        // device in the middle of a double-tap.
+        // Require the panel to stay lit for about a second: an AOD tap
+        // lights the panel up and must not reopen the touch device in the
+        // middle of a double-tap.  (Not "interactive": after a wake the
+        // panel sits in DOZE waiting for the first touch.)
         if (++mOnPolls >= kReopenPolls) {
             exitLowPowerIfNeededLocked();
         }

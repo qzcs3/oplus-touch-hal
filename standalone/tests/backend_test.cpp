@@ -164,28 +164,51 @@ void testScreenOffLowPower() {
     check(noDpms.fileWrites.empty(), "missing DPMS node never closes the device");
 }
 
-void testAodLowPower() {
-    // DPMS stays "On" while the AOD is displayed; screen_state is the only
-    // signal that separates a dozing panel from an interactive one.
+void testAodWakeReopen() {
+    // Regression test for the v20 deadlock: after a double-tap wake the
+    // panel is lit (dpms On) but Display.STATE stays DOZE until the first
+    // touch promotes it.  Reopening must therefore be driven by the lit
+    // panel staying on, not by screen_state reaching "1".
     ScreenMockBackend aod;
-    aod.dpms = "On";
-    aod.displayState = "2";  // Display.STATE_DOZE
-    check(aod.writeNode(0, 1, "1") == 0, "AOT enable succeeds while the AOD is showing");
+    aod.dpms = "Off";  // steady AOD: panel dark, controller in low-power
+    check(aod.writeNode(0, 1, "1") == 0, "AOT enable succeeds during AOD");
     check(aod.fileWrites.size() == 1 && aod.fileWrites[0].second == "0",
-          "AOD (dpms On, state DOZE) keeps low-power mode");
+          "steady AOD (dpms Off) enters low-power mode");
 
-    aod.displayState = "3";  // Display.STATE_DOZE_SUSPEND
-    check(aod.writeNode(0, 1, "1") == 0, "AOT write during DOZE_SUSPEND succeeds");
-    check(aod.fileWrites.size() == 1, "DOZE_SUSPEND keeps the device closed");
+    // Tap 1 brightens the panel and tap 2 fires the gesture, all within the
+    // debounce window: the device must stay closed between the taps.
+    aod.dpms = "On";
+    aod.displayState = "2";  // Display.STATE_DOZE until first touch
+    aod.poll();
+    aod.poll();
+    check(aod.fileWrites.size() == 1, "brightening does not reopen between taps");
 
-    aod.displayState = "1";  // Display.STATE_ON
+    // The woken-but-dozing panel stays lit; after kReopenPolls polls the
+    // device reopens even though screen_state never reached "1".
     aod.poll();
-    aod.poll();
-    aod.poll();
-    check(aod.fileWrites.size() == 1, "brief wake pulse keeps low-power mode");
+    check(aod.fileWrites.size() == 1, "still debouncing on the third lit poll");
     aod.poll();
     check(aod.fileWrites.size() == 2 && aod.fileWrites[1].second == "1",
-          "sustained screen on reopens the touch device");
+          "sustained lit panel in DOZE reopens the touch device");
+
+    // A brief brightening that goes dark again never reopens (single tap).
+    ScreenMockBackend pulse;
+    pulse.dpms = "Off";
+    check(pulse.writeNode(0, 1, "1") == 0, "AOT enable succeeds for pulse case");
+    pulse.dpms = "On";
+    pulse.poll();
+    pulse.poll();
+    pulse.dpms = "Off";
+    pulse.poll();
+    check(pulse.fileWrites.size() == 1, "brief brightening never reopens the device");
+
+    // Fallback only: with no DPMS node, screen_state decides (1 = on).
+    ScreenMockBackend fallback;
+    fallback.dpms.clear();
+    fallback.displayState = "2";  // Display.STATE_DOZE
+    check(fallback.writeNode(0, 1, "1") == 0, "AOT enable succeeds without DPMS");
+    check(fallback.fileWrites.size() == 1 && fallback.fileWrites[0].second == "0",
+          "no DPMS + DOZE enters low-power mode");
 }
 
 void testFodPinning() {
@@ -249,7 +272,7 @@ int main() {
     testReadsAreEmpty();
     testDoubleTapMapping();
     testScreenOffLowPower();
-    testAodLowPower();
+    testAodWakeReopen();
     testFodPinning();
     testUnsupportedNodes();
     testFailureStatuses();

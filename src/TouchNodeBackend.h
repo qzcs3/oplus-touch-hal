@@ -57,8 +57,12 @@ public:
     // input device.  Samsung's framework does that on screen off; ColorOS
     // does not, so the controller stays in normal mode and never reports the
     // double-tap gesture.  This monitor mirrors the Samsung behaviour: it
-    // closes the input device while the panel is off and AOT is enabled, and
-    // reopens it as soon as the panel is on.
+    // closes the input device while the panel is dark and AOT is enabled, and
+    // reopens it after the panel has stayed lit for kReopenPolls polls.  The
+    // delay sits between the two taps of a double-tap (so the gesture still
+    // fires) and the post-wake doze-lit window (ColorOS keeps the display in
+    // STATE_DOZE until the first touch, so reopening must not wait for the
+    // interactive state).
     void startDisplayStateMonitor();
     void stopDisplayStateMonitor();
 
@@ -118,8 +122,9 @@ private:
     bool mScreenOn = true;
     bool mDoubleTapEnabled = false;
     bool mInputClosed = false;
-    // Consecutive "interactive" polls required before the touch device is
-    // reopened; keeps brief AOD dpms pulses from bouncing the controller.
+    // Consecutive panel-lit polls required before the touch device is
+    // reopened; keeps an AOD tap brightening from reopening the device
+    // between the two taps of a double-tap.
     int mOnPolls = 0;
     static constexpr int kReopenPolls = 4;
 

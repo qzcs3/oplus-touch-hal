@@ -9,23 +9,38 @@ The framework half is unchanged: system_server talks to
 implementation that drives the Samsung touch controller through
 `/sys/class/sec/tsp/cmd` instead of the donor's `/proc/touchpanel/*`.
 
-> Status: **live on the A52s** (`v14`/`v15`, re-verified `v19`/`v20` on
+> Status: **live on the A52s** (`v14`/`v15`, re-verified `v19`/`v20`/`v21` on
 > 2026-12-10): `vendor.touch-aidl-1` runs as `u:r:oplus_hal_touch:s0` with
 > `0` AVCs (total `avc: denied` = 0 across early dmesg, logcat and late dmesg
-> in both captures), emits `set_fod_rect,421,2018,659,2256` at `t=6.83s`, and
+> in every capture), emits `set_fod_rect,421,2018,659,2256` at `t=6.83s`, and
 > the framework's `aot_enable` write round-trips `OK`.
 >
-> **Double-tap-to-wake (`v19`/`v20`):** ColorOS never closes the touch input
+> **Double-tap-to-wake (`v19`–`v21`):** ColorOS never closes the touch input
 > device on screen off, so the STM controller never entered low-power mode and
-> the gesture was never reported. The backend now polls the panel state every
-> 250 ms (`/sys/class/drm/card0-DSI-1/dpms` plus `debug.tracing.screen_state`,
-> where only state `1` counts as interactive — AOD reports 2/3 and
-> intermittently 4 while dpms stays `On`) and writes `0`/`1` to
+> the gesture was never reported. The backend now polls
+> `/sys/class/drm/card0-DSI-1/dpms` every 250 ms and writes `0`/`1` to
 > `/sys/class/sec/tsp/input/enabled`, which makes the controller enter/leave
-> AOT low-power mode. Reopening is debounced (4 consecutive On polls ≈ 1 s)
-> because an AOD tap pulses dpms On between the two taps. Physically verified:
-> `ENTER(20)` → user double tap → `SINGLE TAP: 8` / `gesture_event: AOT` →
-> screen wakes (`mLastWakeReason=6`); 7 AOD wakes in one boot in `v20`.
+> AOT low-power mode. Reopening is debounced (4 consecutive lit polls ≈ 1 s)
+> so an AOD tap brightening cannot reopen the device between the two taps of a
+> double-tap. Physically verified: `ENTER(20)` → user double tap →
+> `SINGLE TAP: 8` / `gesture_event: AOT` → screen wakes
+> (`mLastWakeReason=6`); 7 AOD wakes in one boot in `v20`.
+>
+> **`v21` — post-wake touch deadlock fix:** after an AOT wake ColorOS lights
+> the panel (`dpms` = `On`) but keeps `debug.tracing.screen_state` at `2`
+> (DOZE) until the first touch promotes it. The `v20` monitor required 4
+> consecutive `screen_state == 1` polls, which never happened, so
+> `input/enabled` stayed `0` and touch was dead after every double-tap wake.
+> Reopening is now driven by the lit panel (`dpms`); `screen_state` is only a
+> fallback when `dpms` is unreadable. Synthetic verify: `KEYCODE_WAKEUP` →
+> `EXIT(20)` + `enabled=1` while `screen_state` was still `2`; `KEYCODE_SLEEP`
+> → `ENTER(20)`; 0 AVCs.
+>
+> **Open field notes (`v21`, reported by the user, lab re-test pending):**
+> double-tap-to-wake does **not** work while the AOD is actively showing, and
+> the double tap must be **slow** — fast double taps are not recognized.
+> Neither has a code fix yet; they are recorded in
+> `patches/Documentation/HALS-rdMap.md` (HAL-M9).
 >
 > **Known limitations (documented, not scheduled):** fingerprint enrollment
 > does not complete against the Samsung HIDL 3.0 HAL (no lock-screen FOD icon;
