@@ -65,7 +65,8 @@ void testSupportMatrix() {
     check(backend.isSupported(0, 2) == -1, "node 2 is unsupported");
     check(backend.isSupported(0, 39) == -1, "legacy 0x27 is not a support flag");
     check(backend.isSupported(0, 167) == -1, "donor gesture_support has no A52s node");
-    check(backend.isSupported(1, 1) == -1, "device 1 (extra display) is unsupported");
+    check(backend.isSupported(1, 1) == 1, "device 1 (extra display) is accepted as a no-op");
+    check(backend.isSupported(1, 21) == 1, "extra display accepts any node");
 
     backend.present = false;
     check(backend.isSupported(0, 1) == -1, "missing command node reports unsupported");
@@ -240,7 +241,7 @@ void testUnsupportedNodes() {
                   backend.commands[0] == "set_fod_rect,421,2018,659,2256",
           "unsupported FOD node still pins the rectangle");
 
-    check(backend.writeNode(1, 1, "1") == -1, "device 1 write reports unsupported");
+    check(backend.writeNode(1, 1, "1") == 0, "device 1 write is a successful no-op");
 }
 
 void testFailureStatuses() {

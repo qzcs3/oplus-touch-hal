@@ -323,9 +323,12 @@ bool TouchNodeBackend::setFodEnabled(bool enabled) {
 }
 
 int32_t TouchNodeBackend::isSupported(int32_t deviceId, int32_t nodeFlag) const {
-    // Only the primary panel exists on the A52s.  Reporting the donor's extra
-    // display as supported would make the framework write every node twice.
-    if (deviceId != 0) return -1;
+    // ColorOS hard-codes a second touch device (mExtraDId = 1) and probes it
+    // before every write (ColorTouchNodeManagerService.writeNodeFile). The A52s
+    // has a single panel, so a non-zero device is accepted as a successful
+    // no-op: there is nothing to configure and no sysfs write occurs. Device 0
+    // keeps the real capability set.
+    if (deviceId != 0) return 1;
     if (nodeFlag != kNodeDoubleTapEnable && nodeFlag != kNodeFpEnable) return -1;
     return commandNodePresent() ? 1 : -1;
 }
@@ -341,8 +344,9 @@ std::string TouchNodeBackend::readNode(int32_t deviceId, int32_t nodeFlag) const
 int32_t TouchNodeBackend::writeNode(int32_t deviceId, int32_t nodeFlag,
                                     const std::string& info) {
     if (deviceId != 0) {
-        LOG_W("node %d on device %d is unsupported", nodeFlag, deviceId);
-        return -1;
+        // Second touch device hard-coded by ColorOS (see isSupported): no such
+        // panel exists on the A52s, so the write is a successful no-op.
+        return 0;
     }
 
     if (nodeFlag == kNodeDoubleTapEnable) {
