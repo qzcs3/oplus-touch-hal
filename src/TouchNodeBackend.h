@@ -57,12 +57,14 @@ public:
     // input device.  Samsung's framework does that on screen off; ColorOS
     // does not, so the controller stays in normal mode and never reports the
     // double-tap gesture.  This monitor mirrors the Samsung behaviour: it
-    // closes the input device while the panel is dark and AOT is enabled, and
-    // reopens it after the panel has stayed lit for kReopenPolls polls.  The
-    // delay sits between the two taps of a double-tap (so the gesture still
-    // fires) and the post-wake doze-lit window (ColorOS keeps the display in
-    // STATE_DOZE until the first touch, so reopening must not wait for the
-    // interactive state).
+    // closes the input device while the display is not interactive
+    // (OFF/DOZE/DOZE_SUSPEND — steady AOD included, panel lit or not) and
+    // AOT is enabled, and reopens it after the display has stayed in
+    // Display.STATE_ON for kReopenPolls polls.  debug.tracing.screen_state
+    // is the STATE_* int (1=OFF, 2=ON, 3=DOZE, 4=DOZE_SUSPEND); the
+    // kReopenPolls delay sits between the two taps of a double-tap so the
+    // gesture still fires, and a post-wake display is already ON, so
+    // reopening never waits for a promoting touch.
     void startDisplayStateMonitor();
     void stopDisplayStateMonitor();
 
@@ -91,8 +93,9 @@ protected:
     // Overridable seams used by the host tests.  Production uses sysfs only.
     virtual bool writeCommand(const std::string& command);
     virtual std::string readSysfs(const std::string& path) const;
-    // Android Display.STATE_* from debug.tracing.screen_state (0 off, 1 on,
-    // 2 doze, 3 doze_suspend, 4 vr, 5 on_suspend).  Empty when unavailable.
+    // Android Display.STATE_* from debug.tracing.screen_state (0 unknown,
+    // 1 off, 2 on, 3 doze, 4 doze_suspend, 5 vr, 6 on_suspend).  Empty when
+    // unavailable.
     virtual std::string readDisplayStateProp() const;
     virtual bool writeSysfs(const std::string& path, const std::string& data);
     virtual bool commandNodePresent() const;
@@ -122,9 +125,9 @@ private:
     bool mScreenOn = true;
     bool mDoubleTapEnabled = false;
     bool mInputClosed = false;
-    // Consecutive panel-lit polls required before the touch device is
-    // reopened; keeps an AOD tap brightening from reopening the device
-    // between the two taps of a double-tap.
+    // Consecutive interactive (STATE_ON) polls required before the touch
+    // device is reopened; keeps an AOD tap brightening from reopening the
+    // device between the two taps of a double-tap.
     int mOnPolls = 0;
     static constexpr int kReopenPolls = 4;
 

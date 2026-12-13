@@ -105,7 +105,7 @@ public:
                                         "/mock/enabled", "/mock/dpms") {}
 
     std::string dpms = "On";
-    std::string displayState = "1";
+    std::string displayState = "2";  // Display.STATE_ON (interactive)
     std::vector<std::string> commands;
     std::vector<std::pair<std::string, std::string>> fileWrites;
 
@@ -138,78 +138,129 @@ protected:
 void testScreenOffLowPower() {
     ScreenMockBackend off;
     off.dpms = "Off";
+    off.displayState = "1";  // Display.STATE_OFF
     check(off.writeNode(0, 1, "1") == 0, "AOT enable succeeds while panel is off");
     check(off.fileWrites.size() == 1 && off.fileWrites[0].first == "/mock/enabled" &&
                   off.fileWrites[0].second == "0",
           "panel off + AOT on closes the touch device (low-power entry)");
 
-    // Panel returns: reopening is debounced so a short AOD pulse cannot
-    // reopen the device between two taps.
+    // Display returns to STATE_ON: reopening is debounced so a short pulse
+    // cannot reopen the device between two taps.
     off.dpms = "On";
+    off.displayState = "2";  // Display.STATE_ON
     off.poll();
     off.poll();
     off.poll();
-    check(off.fileWrites.size() == 1, "brief panel-on pulse does not reopen");
+    check(off.fileWrites.size() == 1, "brief on pulse does not reopen");
     off.poll();
     check(off.fileWrites.size() == 2 && off.fileWrites[1].second == "1",
-          "sustained panel on reopens the touch device");
+          "sustained STATE_ON reopens the touch device");
 
     ScreenMockBackend disabled;
     disabled.dpms = "Off";
+    disabled.displayState = "1";
     check(disabled.writeNode(0, 1, "0") == 0, "AOT disable succeeds while panel is off");
     check(disabled.fileWrites.empty(), "panel off without AOT leaves the device open");
 
-    ScreenMockBackend noDpms;
-    noDpms.dpms.clear();
-    check(noDpms.writeNode(0, 1, "1") == 0, "missing DPMS node is tolerated");
-    check(noDpms.fileWrites.empty(), "missing DPMS node never closes the device");
+    // No DPMS node: the prop alone decides.
+    ScreenMockBackend noDpmsOn;
+    noDpmsOn.dpms.clear();
+    noDpmsOn.displayState = "2";
+    check(noDpmsOn.writeNode(0, 1, "1") == 0, "missing DPMS + STATE_ON is tolerated");
+    check(noDpmsOn.fileWrites.empty(), "missing DPMS + STATE_ON never closes the device");
+
+    ScreenMockBackend noDpmsDoze;
+    noDpmsDoze.dpms.clear();
+    noDpmsDoze.displayState = "3";  // Display.STATE_DOZE
+    check(noDpmsDoze.writeNode(0, 1, "1") == 0, "missing DPMS + DOZE is tolerated");
+    check(noDpmsDoze.fileWrites.size() == 1 && noDpmsDoze.fileWrites[0].second == "0",
+          "missing DPMS + DOZE enters low-power mode");
 }
 
 void testAodWakeReopen() {
-    // Regression test for the v20 deadlock: after a double-tap wake the
-    // panel is lit (dpms On) but Display.STATE stays DOZE until the first
-    // touch promotes it.  Reopening must therefore be driven by the lit
-    // panel staying on, not by screen_state reaching "1".
+    // v55 mapping (android.view.Display STATE_*): 1=OFF, 2=ON, 3=DOZE,
+    // 4=DOZE_SUSPEND.  v20/v21 had this inverted (1=ON, 2=DOZE), which made
+    // the v21 dpms-only monitor reopen the device during steady AOD
+    // (DOZE_SUSPEND with the panel lit) and misread a post-wake STATE_ON as
+    // DOZE.  Measured live on v54: interactive reads "2", AOD-showing
+    // reads "3"/"4" with dpms On.
     ScreenMockBackend aod;
-    aod.dpms = "Off";  // steady AOD: panel dark, controller in low-power
-    check(aod.writeNode(0, 1, "1") == 0, "AOT enable succeeds during AOD");
+    aod.dpms = "On";           // AOD keeps the panel lit...
+    aod.displayState = "4";    // ...in DOZE_SUSPEND
+    check(aod.writeNode(0, 1, "1") == 0, "AOT enable succeeds during steady AOD");
     check(aod.fileWrites.size() == 1 && aod.fileWrites[0].second == "0",
-          "steady AOD (dpms Off) enters low-power mode");
+          "steady AOD (DOZE_SUSPEND, dpms On) enters low-power mode");
 
-    // Tap 1 brightens the panel and tap 2 fires the gesture, all within the
-    // debounce window: the device must stay closed between the taps.
+    ScreenMockBackend doze;
+    doze.dpms = "On";
+    doze.displayState = "3";   // Display.STATE_DOZE
+    check(doze.writeNode(0, 1, "1") == 0, "AOT enable succeeds in DOZE");
+    check(doze.fileWrites.size() == 1 && doze.fileWrites[0].second == "0",
+          "steady DOZE with lit panel enters low-power mode");
+
+    // Tap 1 may brighten/promote the display briefly; tap 2 fires the
+    // gesture, all within the debounce window: the device must stay closed
+    // between the taps, and a brightening that goes dark again (single tap)
+    // must never reopen it.
+    aod.displayState = "2";    // brief promotion to ON
+    aod.poll();
+    aod.poll();
+    check(aod.fileWrites.size() == 1, "brief ON pulse between taps does not reopen");
+    aod.displayState = "3";
+    aod.poll();
+    aod.dpms = "Off";
+    aod.displayState = "1";
+    aod.poll();
+    check(aod.fileWrites.size() == 1, "brief brightening never reopens the device");
+
+    // Genuine gesture wake: the display settles in sustained STATE_ON on
+    // its own (no promoting touch needed), so after kReopenPolls the
+    // device reopens — no post-wake deadlock.
     aod.dpms = "On";
-    aod.displayState = "2";  // Display.STATE_DOZE until first touch
+    aod.displayState = "2";
     aod.poll();
     aod.poll();
-    check(aod.fileWrites.size() == 1, "brightening does not reopen between taps");
-
-    // The woken-but-dozing panel stays lit; after kReopenPolls polls the
-    // device reopens even though screen_state never reached "1".
     aod.poll();
-    check(aod.fileWrites.size() == 1, "still debouncing on the third lit poll");
+    check(aod.fileWrites.size() == 1, "still debouncing on the third ON poll");
     aod.poll();
     check(aod.fileWrites.size() == 2 && aod.fileWrites[1].second == "1",
-          "sustained lit panel in DOZE reopens the touch device");
+          "sustained STATE_ON after wake reopens the touch device");
 
-    // A brief brightening that goes dark again never reopens (single tap).
-    ScreenMockBackend pulse;
-    pulse.dpms = "Off";
-    check(pulse.writeNode(0, 1, "1") == 0, "AOT enable succeeds for pulse case");
-    pulse.dpms = "On";
-    pulse.poll();
-    pulse.poll();
-    pulse.dpms = "Off";
-    pulse.poll();
-    check(pulse.fileWrites.size() == 1, "brief brightening never reopens the device");
+    // STATE_ON while dpms still reads Off is just the wake transition:
+    // not counted as on until the panel actually lights.
+    ScreenMockBackend transitioning;
+    transitioning.dpms = "Off";
+    transitioning.displayState = "1";
+    check(transitioning.writeNode(0, 1, "1") == 0, "AOT enable succeeds for transition case");
+    transitioning.displayState = "2";  // ON but panel not lit yet
+    transitioning.poll();
+    transitioning.poll();
+    transitioning.poll();
+    transitioning.poll();
+    check(transitioning.fileWrites.size() == 1,
+          "STATE_ON with dpms Off does not reopen");
+    transitioning.dpms = "On";
+    transitioning.poll();
+    transitioning.poll();
+    transitioning.poll();
+    transitioning.poll();
+    check(transitioning.fileWrites.size() == 2 && transitioning.fileWrites[1].second == "1",
+          "lit STATE_ON reopens after the debounce");
 
-    // Fallback only: with no DPMS node, screen_state decides (1 = on).
-    ScreenMockBackend fallback;
-    fallback.dpms.clear();
-    fallback.displayState = "2";  // Display.STATE_DOZE
-    check(fallback.writeNode(0, 1, "1") == 0, "AOT enable succeeds without DPMS");
-    check(fallback.fileWrites.size() == 1 && fallback.fileWrites[0].second == "0",
-          "no DPMS + DOZE enters low-power mode");
+    // Garbled prop: dpms alone decides.
+    ScreenMockBackend garbledOff;
+    garbledOff.dpms = "Off";
+    garbledOff.displayState = "garbage";
+    check(garbledOff.writeNode(0, 1, "1") == 0, "garbled prop + dpms Off tolerated");
+    check(garbledOff.fileWrites.size() == 1 && garbledOff.fileWrites[0].second == "0",
+          "garbled prop + dpms Off enters low-power mode (dpms fallback)");
+
+    ScreenMockBackend garbledOn;
+    garbledOn.dpms = "On";
+    garbledOn.displayState = "garbage";
+    check(garbledOn.writeNode(0, 1, "1") == 0, "garbled prop + dpms On tolerated");
+    check(garbledOn.fileWrites.empty(),
+          "garbled prop + dpms On stays open (dpms fallback)");
 }
 
 void testFodPinning() {

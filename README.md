@@ -15,32 +15,33 @@ implementation that drives the Samsung touch controller through
 > in every capture), emits `set_fod_rect,421,2018,659,2256` at `t=6.83s`, and
 > the framework's `aot_enable` write round-trips `OK`.
 >
-> **Double-tap-to-wake (`v19`–`v21`):** ColorOS never closes the touch input
-> device on screen off, so the STM controller never entered low-power mode and
-> the gesture was never reported. The backend now polls
-> `/sys/class/drm/card0-DSI-1/dpms` every 250 ms and writes `0`/`1` to
+> **Double-tap-to-wake (`v19`–`v21`, history):** ColorOS never closes the
+> touch input device on screen off, so the STM controller never entered
+> low-power mode and the gesture was never reported. The backend polls the
+> display state every 250 ms and writes `0`/`1` to
 > `/sys/class/sec/tsp/input/enabled`, which makes the controller enter/leave
-> AOT low-power mode. Reopening is debounced (4 consecutive lit polls ≈ 1 s)
-> so an AOD tap brightening cannot reopen the device between the two taps of a
-> double-tap. Physically verified: `ENTER(20)` → user double tap →
-> `SINGLE TAP: 8` / `gesture_event: AOT` → screen wakes
+> AOT low-power mode. Reopening is debounced (4 consecutive on-polls ≈ 1 s)
+> so an AOD tap brightening cannot reopen the device between the two taps of
+> a double-tap. Physically verified in `v19`/`v20`: `ENTER(20)` → user double
+> tap → `SINGLE TAP: 8` / `gesture_event: AOT` → screen wakes
 > (`mLastWakeReason=6`); 7 AOD wakes in one boot in `v20`.
 >
-> **`v21` — post-wake touch deadlock fix:** after an AOT wake ColorOS lights
-> the panel (`dpms` = `On`) but keeps `debug.tracing.screen_state` at `2`
-> (DOZE) until the first touch promotes it. The `v20` monitor required 4
-> consecutive `screen_state == 1` polls, which never happened, so
-> `input/enabled` stayed `0` and touch was dead after every double-tap wake.
-> Reopening is now driven by the lit panel (`dpms`); `screen_state` is only a
-> fallback when `dpms` is unreadable. Synthetic verify: `KEYCODE_WAKEUP` →
-> `EXIT(20)` + `enabled=1` while `screen_state` was still `2`; `KEYCODE_SLEEP`
-> → `ENTER(20)`; 0 AVCs.
->
-> **Open field notes (`v21`, reported by the user, lab re-test pending):**
-> double-tap-to-wake does **not** work while the AOD is actively showing, and
-> the double tap must be **slow** — fast double taps are not recognized.
-> Neither has a code fix yet; they are recorded in
-> `patches/Documentation/HALS-rdMap.md` (HAL-M9).
+> **`v55` — AOD DT2W fix; the `screen_state` mapping in `v20`/`v21` was
+> inverted:** `debug.tracing.screen_state` carries the `Display.STATE_*`
+> int — `1`=OFF, `2`=ON, `3`=DOZE, `4`=DOZE_SUSPEND. `v20`/`v21` assumed
+> `1`=ON / `2`=DOZE, so the `v21` dpms-only monitor reopened the device
+> during steady AOD (DOZE/DOZE_SUSPEND with the panel lit, `dpms=On`) and
+> DT2W was dead while AOD showed (works only with the screen totally off).
+> The `v21` "post-wake deadlock" was the same misreading: after a gesture
+> wake the prop reads `2`, which already *is* interactive ON — no promoting
+> touch is required. The monitor now gates on `screen_state == "2"`
+> (falling back to `dpms` only when the prop is empty/garbled, and
+> requiring `dpms != Off` for ON), entering low-power for every
+> non-interactive state and reopening after 4 consecutive ON polls.
+> Measured live on `v54` before the fix: interactive = `2`, AOD-showing =
+> `3`/`4` with `dpms=On` while `input/enabled` wrongly returned to `1`.
+> User report also clears the old "must be slow" field note: fast
+> double-taps work with the screen totally off.
 >
 > **Known limitations (documented, not scheduled):** fingerprint enrollment
 > does not complete against the Samsung HIDL 3.0 HAL (no lock-screen FOD icon;
@@ -65,8 +66,8 @@ implementation that drives the Samsung touch controller through
 
 Notes:
 
-- Only `deviceId 0` is supported. `deviceId 1` (the donor's extra display)
-  returns `-1` so the framework does not write every node twice.
+- Only `deviceId 0` is backed. `deviceId != 0` (ColorOS hard-codes a second
+  touch device) is accepted as a successful no-op since `v50`.
 - `0x27` (39) is `pencil_opp` in the donor table, not a gesture-support flag.
 - Node 21 (`double_tap_enable_indep`) and node 167 (`gesture_support`) have no
   A52s command behind them and stay unsupported.

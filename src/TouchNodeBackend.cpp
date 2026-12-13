@@ -182,27 +182,36 @@ std::string TouchNodeBackend::readDisplayStateProp() const {
 }
 
 bool TouchNodeBackend::isScreenOnLocked() const {
-    // The DRM panel state is the primary signal: "Off" means the panel is
-    // dark (steady AOD included) and "On" means it is lit.  Do NOT gate on
-    // debug.tracing.screen_state here: after a double-tap wake ColorOS
-    // lights the panel but stays in Display.STATE_DOZE (2) until the first
-    // touch input promotes it to interactive.  Requiring state "1" would
-    // deadlock — the touch device stays closed, so the promoting touch can
-    // never arrive (verified live: dpms On + state 2 for ~10 s after an AOT
-    // wake, enabled stuck at 0).  The reopen debounce in
-    // refreshDisplayStateLocked() is what keeps an AOD tap brightening from
-    // reopening the device between the two taps of a double-tap.
+    // debug.tracing.screen_state carries the android.view.Display STATE_*
+    // int: 0=UNKNOWN, 1=OFF, 2=ON, 3=DOZE, 4=DOZE_SUSPEND, 5=VR,
+    // 6=ON_SUSPEND.  Only 2 (ON) is interactive.  This mapping was inverted
+    // in v20/v21 (there 1 was taken as ON and 2 as DOZE), which is why v21
+    // reopened the touch device during steady AOD: AOD is DOZE /
+    // DOZE_SUSPEND (3/4) with the panel lit (dpms On), so a dpms-only
+    // monitor sees "lit" and leaves low-power mode, killing DT2W.  Measured
+    // live on v54: sustained interactive (dumpsys display state ON) reads
+    // "2", totally-off reads "1" with dpms Off, and AOD-showing reads
+    // "3"/"4" with dpms On while input/enabled wrongly returned to 1.
     const std::string dpms = readSysfs(mDpmsPath);
+    const std::string state = trim(readDisplayStateProp());
+    if (!state.empty()) {
+        if (state == "2") {
+            // ON.  If dpms is readable and still dark this is just the wake
+            // transition; the next poll will confirm the lit panel.
+            return !(dpms == "Off" || dpms == "off");
+        }
+        if (state == "0" || state == "1" || state == "3" || state == "4" ||
+            state == "5" || state == "6") {
+            // OFF / DOZE / DOZE_SUSPEND / VR / ON_SUSPEND: not interactive,
+            // whatever dpms says.  Steady AOD lands here with dpms On.
+            return false;
+        }
+        // Garbled prop value: fall through to the dpms fallback below.
+    }
+
+    // Prop unavailable/garbled: fall back to the DRM panel state.
     if (dpms == "Off" || dpms == "off") return false;
     if (!dpms.empty()) return true;
-
-    // DPMS unreadable: fall back to SurfaceFlinger Display.STATE_* from
-    // debug.tracing.screen_state (0 off, 1 on, 2 doze, 3 doze_suspend,
-    // 4 vr, 5 on_suspend); only 1 counts as interactive.
-    const std::string state = readDisplayStateProp();
-    if (!state.empty()) {
-        return state == "1";
-    }
     // Neither source: never risk disabling a panel we cannot observe.
     return true;
 }
@@ -211,23 +220,24 @@ void TouchNodeBackend::enterLowPowerIfNeededLocked() {
     if (mScreenOn || !mDoubleTapEnabled || mInputClosed) return;
     if (!writeSysfs(mInputEnabledPath, "0")) return;
     mInputClosed = true;
-    LOG_W("panel off: touch device closed so the STM controller enters AOT low-power mode");
+    LOG_W("display not interactive: touch device closed so the STM controller enters AOT low-power mode");
 }
 
 void TouchNodeBackend::exitLowPowerIfNeededLocked() {
     if (!mInputClosed) return;
     if (!writeSysfs(mInputEnabledPath, "1")) return;
     mInputClosed = false;
-    LOG_W("panel on: touch device reopened, leaving low-power mode");
+    LOG_W("display interactive: touch device reopened, leaving low-power mode");
 }
 
 void TouchNodeBackend::refreshDisplayStateLocked() {
     mScreenOn = isScreenOnLocked();
     if (mScreenOn) {
-        // Require the panel to stay lit for about a second: an AOD tap
-        // lights the panel up and must not reopen the touch device in the
-        // middle of a double-tap.  (Not "interactive": after a wake the
-        // panel sits in DOZE waiting for the first touch.)
+        // Require the interactive state to persist for about a second: an
+        // AOD tap can brighten/promote the display briefly and must not
+        // reopen the touch device in the middle of a double-tap.  After a
+        // genuine gesture wake the display settles in ON ("2") on its own —
+        // no promoting touch is needed — so reopening follows within ~1 s.
         if (++mOnPolls >= kReopenPolls) {
             exitLowPowerIfNeededLocked();
         }
