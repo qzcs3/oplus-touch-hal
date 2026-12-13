@@ -359,6 +359,17 @@ int32_t TouchNodeBackend::writeNode(int32_t deviceId, int32_t nodeFlag,
         return 0;
     }
 
+    if (nodeFlag == kNodeDoubleTapIndep) {
+        // SystemUI's black-screen gesture controller reads + writes node 21
+        // (double_tap_enable_indep, an opaque hex gesture bitmask) alongside
+        // node 1 on every screen-off registration. The A52s has no separate
+        // indep register: node 1 (aot_enable) carries the real double-tap
+        // state, so the write is accepted as a silent no-op, exactly like
+        // deviceId != 0 above. isSupported() still reports -1 for device 0
+        // and reads still return "" rather than fabricated state.
+        return 0;
+    }
+
     if (nodeFlag == kNodeDoubleTapEnable) {
         bool enabled = false;
         // ColorOS encodes "disabled" as the close type (0, or 2 when the LCD

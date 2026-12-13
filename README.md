@@ -61,6 +61,7 @@ implementation that drives the Samsung touch controller through
 | OPlus flag | Donor name | A52s action |
 | --- | --- | --- |
 | `1` | `double_tap_enable` | `aot_enable,<0\|1>` |
+| `21` | `double_tap_enable_indep` | accepted silent no-op (no command; node 1 carries the state) |
 | `34` | `fp_enable` | `set_fod_rect,...` + `fod_enable,<0\|1>` |
 | all others | — | unsupported: `isTouchNodeSupport = -1`, read `""`, write `-1` |
 
@@ -69,8 +70,16 @@ Notes:
 - Only `deviceId 0` is backed. `deviceId != 0` (ColorOS hard-codes a second
   touch device) is accepted as a successful no-op since `v50`.
 - `0x27` (39) is `pencil_opp` in the donor table, not a gesture-support flag.
-- Node 21 (`double_tap_enable_indep`) and node 167 (`gesture_support`) have no
-  A52s command behind them and stay unsupported.
+- Node 21 (`double_tap_enable_indep`) has no A52s register of its own: the
+  framework writes it (an opaque hex gesture bitmask) alongside node 1 on
+  every screen-off registration, and node 1 (`aot_enable`) already carries
+  the real double-tap state. Since `v56` the write is accepted as a silent
+  no-op (like `deviceId != 0`) instead of returning `-1`, which removes both
+  our `node 21 is not backed` warning and the framework's
+  `touchWriteNodeFile failed` error. `isTouchNodeSupport(0, 21)` still
+  reports `-1` and reads still return `""` rather than fabricated state.
+  Node 167 (`gesture_support`) likewise has no A52s command and stays
+  unsupported.
 - Fingerprint-related flags 160/189/198/199/679 re-pin the FOD rectangle but
   still report `-1`.
 

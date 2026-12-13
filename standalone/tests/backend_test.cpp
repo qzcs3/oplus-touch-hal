@@ -281,7 +281,8 @@ void testFodPinning() {
 void testUnsupportedNodes() {
     MockBackend backend;
     check(backend.writeNode(0, 2, "1") == -1, "node 2 write reports unsupported");
-    check(backend.writeNode(0, 21, "10000") == -1, "node 21 write reports unsupported");
+    check(backend.writeNode(0, 21, "10000") == 0,
+          "node 21 write accepted as silent no-op (SystemUI indep bitmask)");
     check(backend.writeNode(0, 39, "1") == -1, "node 39 write reports unsupported");
     check(backend.commands.empty(), "unsupported nodes never write the command node");
 

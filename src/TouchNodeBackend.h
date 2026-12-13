@@ -32,6 +32,7 @@ namespace oplus_touch {
 // Node flags from com.oplus.touchnode.OplusTouchNodeManager and the donor
 // service node table.
 constexpr int32_t kNodeDoubleTapEnable = 1;      // double_tap_enable
+constexpr int32_t kNodeDoubleTapIndep = 21;      // double_tap_enable_indep
 constexpr int32_t kNodeFpEnable = 34;            // fp_enable
 constexpr int32_t kNodeFingerprintPrevent = 160; // fingerprint_prevent
 constexpr int32_t kNodeFingerprintActive = 189;  // fingerprint_active
